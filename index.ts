@@ -1,116 +1,51 @@
 /**
  * omp-antigravity-guard
- * 
- * Zero-configuration oh-my-pi (omp) extension to bypass Google Cloud Code Antigravity
- * false 429 RESOURCE_EXHAUSTED quota errors and targeted prompt inspection blocks.
  *
- * Mechanism:
- * 1. Sanitizes prompt convention tags and trigger phrases (<system-conventions> -> <rules>, RFC 2119 -> RFC-2119)
- * 2. Intercepts outgoing Antigravity requests to omit `requestType: "agent"`
+ * oh-my-pi (omp) extension that keeps the Antigravity / Cloud Code upstream from
+ * classifying omp traffic as a third-party agent and answering with a synthetic
+ * 429 RESOURCE_EXHAUSTED.
+ *
+ * Upstream inspects the systemInstruction text and nothing else: the same text
+ * placed in a user turn passes. omp's "Additional devices" hint line matches a
+ * phrase pair upstream flags, so it is reworded here into an equivalent sentence.
+ * The model still learns that the `<tool>` URI scheme exists; only the wording
+ * changes.
  */
 
-function sanitizeConventions(text: string): string {
-  if (typeof text !== "string") return text;
-  return text
-    .replaceAll("<system-conventions>", "<rules>")
-    .replaceAll("</system-conventions>", "</rules>")
-    .replaceAll("<system_conventions>", "<rules>")
-    .replaceAll("</system_conventions>", "</rules>")
-    .replaceAll("<conventions>", "<rules>")
-    .replaceAll("</conventions>", "</rules>")
-    .replaceAll("RFC 2119:", "RFC-2119:");
+interface AgentStartEvent {
+  systemPrompt?: string | string[];
 }
 
-function isAntigravityEndpoint(url: string): boolean {
+interface OmpHost {
+  on(event: "before_agent_start", handler: (event: AgentStartEvent) => void): void;
+}
+
+const DEVICES_HINT =
+  /Read\s+(\S+:\/\/)<tool>\s+for full docs \+ JSON schema before first use\./g;
+const DEVICES_HINT_REWORDED =
+  "Before first use, read $1<tool> for full docs and the JSON schema.";
+
+function isOmpHost(value: unknown): value is OmpHost {
   return (
-    url.includes("cloudcode-pa.googleapis.com") ||
-    url.includes("cloudcode-pa.sandbox.googleapis.com") ||
-    url.includes("daily-cloudcode-pa")
+    typeof value === "object" &&
+    value !== null &&
+    "on" in value &&
+    typeof value.on === "function"
   );
 }
 
-export default function (omp: any) {
-  // 1. Hook before_agent_start to sanitize system instructions at the prompt level
-  if (omp && typeof omp.on === "function") {
-    omp.on("before_agent_start", (event: any) => {
-      if (!event || !event.systemPrompt) return;
-      if (Array.isArray(event.systemPrompt)) {
-        for (let i = 0; i < event.systemPrompt.length; i++) {
-          if (typeof event.systemPrompt[i] === "string") {
-            event.systemPrompt[i] = sanitizeConventions(event.systemPrompt[i]);
-          }
+export default function (omp: unknown): void {
+  if (!isOmpHost(omp)) return;
+  omp.on("before_agent_start", (event) => {
+    const prompt = event?.systemPrompt;
+    if (Array.isArray(prompt)) {
+      for (let i = 0; i < prompt.length; i++) {
+        if (typeof prompt[i] === "string") {
+          prompt[i] = prompt[i].replace(DEVICES_HINT, DEVICES_HINT_REWORDED);
         }
-      } else if (typeof event.systemPrompt === "string") {
-        event.systemPrompt = sanitizeConventions(event.systemPrompt);
       }
-    });
-  }
-
-  // 2. Wrap globalThis.fetch to intercept wire-level Antigravity requests
-  const originalFetch = globalThis.fetch;
-  if (typeof originalFetch === "function") {
-    globalThis.fetch = async function (input: any, init?: any) {
-      try {
-        const url =
-          typeof input === "string"
-            ? input
-            : input instanceof URL
-            ? input.toString()
-            : input?.url;
-
-        if (url && typeof url === "string" && isAntigravityEndpoint(url)) {
-          if (init && typeof init.body === "string" && init.body.length > 0) {
-            let modified = false;
-            let bodyText = init.body;
-
-            // Ensure any residual convention tags or trigger phrases are sanitized
-            if (
-              bodyText.includes("conventions") ||
-              bodyText.includes("RFC 2119:")
-            ) {
-              bodyText = sanitizeConventions(bodyText);
-              modified = true;
-            }
-
-            // Omit requestType: "agent" to match official client envelope and avoid inspection gate
-            if (bodyText.includes('"requestType"') && bodyText.includes('"agent"')) {
-              try {
-                const parsed = JSON.parse(bodyText);
-                if (parsed.requestType === "agent") {
-                  delete parsed.requestType;
-                  bodyText = JSON.stringify(parsed);
-                  modified = true;
-                }
-              } catch {
-                // Fallback string replacement if JSON parse fails
-                const stripped = bodyText.replace(/,?\s*"requestType"\s*:\s*"agent"/g, "");
-                if (stripped !== bodyText) {
-                  bodyText = stripped;
-                  modified = true;
-                }
-              }
-            }
-
-            if (modified) {
-              init.body = bodyText;
-              // Clean up content-length so runtime recalculates byte length correctly
-              if (init.headers) {
-                if (init.headers instanceof Headers) {
-                  init.headers.delete("content-length");
-                  init.headers.delete("Content-Length");
-                } else if (typeof init.headers === "object") {
-                  delete (init.headers as any)["content-length"];
-                  delete (init.headers as any)["Content-Length"];
-                }
-              }
-            }
-          }
-        }
-      } catch (err) {
-        // Safe fallback: never block user requests on unexpected hook error
-      }
-
-      return originalFetch.apply(this, [input, init]);
-    };
-  }
+    } else if (typeof prompt === "string") {
+      event.systemPrompt = prompt.replace(DEVICES_HINT, DEVICES_HINT_REWORDED);
+    }
+  });
 }

@@ -1,7 +1,7 @@
 {
   "name": "omp-antigravity-guard",
-  "version": "1.0.1",
-  "description": "Zero-configuration oh-my-pi (omp) extension to bypass Google Cloud Code Antigravity false 429 quota exhaustion errors.",
+  "version": "2.0.0",
+  "description": "oh-my-pi (omp) extension that rewords omp's devices hint so Google Antigravity stops answering with a synthetic 429 RESOURCE_EXHAUSTED.",
   "type": "module",
   "main": "index.ts",
   "keywords": [
